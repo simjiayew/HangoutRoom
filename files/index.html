@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hangout Room</title>
+<meta name="claude:search" content="A small live chat room game. Pick a name and colour, walk a round character around a tiled floor, and talk in speech bubbles with a chat log beside it. Like a tiny multiplayer virtual hangout.">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f8f6;--panel:#fff;--ink:#1f2a37;--dim:#5d6b78;--line:#d5e0da;--t1:#c4e0d0;--t2:#b5d6c4;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121a1f;--panel:#1b252c;--ink:#eef4f1;--dim:#9fb0ab;--line:#2d3b42;--t1:#26473f;--t2:#213e37;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121a1f;--panel:#1b252c;--ink:#eef4f1;--dim:#9fb0ab;--line:#2d3b42;--t1:#26473f;--t2:#213e37;color-scheme:dark}
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:500 15px Nunito,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:10px;padding:8px 12px;--claude-color:var(--ink);--claude-background:var(--panel)}
+h1{font-size:19px;font-weight:800;margin:0 auto 0 0}
+#status{color:var(--dim);font-size:13px}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:12px;padding:0 12px 12px}
+@media(max-width:700px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,3fr) minmax(0,2fr)}}
+#floor{position:relative;overflow:hidden;border-radius:16px;touch-action:none;user-select:none;cursor:pointer;background:conic-gradient(var(--t1) 25%,var(--t2) 0 50%,var(--t1) 0 75%,var(--t2) 0) 0 0/80px 80px}
+.p{position:absolute;transition:left .1s linear,top .1s linear}
+.p i{position:absolute;left:-19px;top:-36px;width:38px;height:36px;border-radius:50% 50% 38% 38%;background:var(--c);border:3px solid #1f2a37}
+.p i::before,.p i::after{content:"";position:absolute;top:9px;left:8px;width:5px;height:8px;border-radius:5px;background:#1f2a37}
+.p i::after{left:19px}
+.p b{position:absolute;top:3px;transform:translateX(-50%);white-space:nowrap;font-size:12px;font-weight:800}
+.p span{position:absolute;bottom:44px;transform:translateX(-50%);width:max-content;max-width:180px;padding:5px 10px;border:2px solid #1f2a37;border-radius:14px;background:#fff;color:#1f2a37;overflow-wrap:anywhere}
+.p span:empty{display:none}
+aside{display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+#log{flex:1;overflow-y:auto;padding:10px 12px}
+#log p{margin:0 0 5px;overflow-wrap:anywhere}
+#log p.sys{color:var(--dim);font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.row{display:flex;gap:8px;padding:8px}
+input,button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+input{flex:1;min-width:0;font-size:16px}
+button{font-weight:800;cursor:pointer}
+:focus-visible{outline:3px solid #4fa8e0;outline-offset:1px}
+:disabled{opacity:.5}
+#gate{position:absolute;inset:0;margin:auto;width:min(290px,92%);height:max-content;display:grid;gap:10px;padding:16px;background:var(--panel);border-radius:16px;z-index:200;cursor:default}
+#colors{display:flex;gap:8px;justify-content:center}
+#colors button{width:36px;height:36px;border-radius:50%;padding:0;border:3px solid transparent}
+#colors button[aria-pressed="true"]{border-color:var(--ink)}
+</style>
+</head>
+<body>
+<header><h1>Hangout Room</h1><span id="status">Connecting…</span></header>
+<main>
+  <div id="floor">
+    <div id="gate">
+      <input id="name" maxlength="16" placeholder="Your name" aria-label="Your name">
+      <div id="colors"></div>
+      <button id="join">Enter room</button>
+    </div>
+  </div>
+  <aside>
+    <div id="log" aria-live="polite"><p class="sys">Walk with arrows or WASD, or tap the floor. Press Enter to chat.</p></div>
+    <div class="row"><input id="msg" maxlength="120" placeholder="Say something" aria-label="Message" disabled><button id="send" disabled>Send</button></div>
+  </aside>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const floor=$("floor"),log=$("log"),msg=$("msg"),status=$("status");
+const COLORS=["#e8596f","#f2a93b","#4fa8e0","#8e6fd8","#4cb87a"];
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const cx=v=>clamp(v,4,96), cy=v=>clamp(v,18,93);
+const me={n:"",c:COLORS[Math.random()*5|0],x:25+Math.random()*50,y:65+Math.random()*25};
+const others=new Map(), keys=new Set();
+let room=null, el=null, target=null, said=null;
+
+function make(name,color){
+  const d=document.createElement("div");
+  d.className="p"; d.innerHTML="<span></span><i></i><b></b>";
+  d.style.setProperty("--c",color);
+  d.lastChild.textContent=name;
+  floor.append(d); return d;
+}
+function place(d,x,y){d.style.left=x+"%";d.style.top=y+"%";d.style.zIndex=Math.round(y)}
+function bubble(d,text){
+  d.firstChild.textContent=text;
+  clearTimeout(d.timer);
+  d.timer=setTimeout(()=>d.firstChild.textContent="",6000);
+}
+function line(text,name,color){
+  const p=document.createElement("p");
+  if(name){
+    const dot=document.createElement("span"), who=document.createElement("strong");
+    dot.className="dot"; dot.style.background=color; who.textContent=name+": ";
+    p.append(dot,who);
+  } else p.className="sys";
+  p.append(text); log.append(p); log.scrollTop=log.scrollHeight;
+}
+function count(){ if(room) status.textContent=(others.size+(el?1:0))+" in the room" }
+function share(){
+  if(room&&el) room.presence({n:me.n,c:me.c,x:+me.x.toFixed(1),y:+me.y.toFixed(1),say:said}).catch(()=>{});
+}
+function send(){
+  const t=msg.value.trim();
+  if(!t||!el) return;
+  msg.value=""; said={i:Date.now(),t};
+  bubble(el,t); line(t,me.n,me.c); share();
+}
+function join(){
+  const n=$("name").value.trim();
+  if(!n){$("name").focus();return}
+  me.n=n;
+  try{localStorage.setItem("name",n)}catch(e){}
+  el=make(n+" (you)",me.c); el.style.transition="none"; place(el,me.x,me.y);
+  $("gate").remove();
+  msg.disabled=$("send").disabled=false;
+  share(); count();
+}
+function sync(peers){
+  const here=new Set();
+  for(const p of peers){
+    const s=p.presence;
+    if(p.sameTab||!s.n) continue;
+    here.add(p.peer);
+    let o=others.get(p.peer);
+    if(!o){
+      const n=String(s.n).slice(0,16), c=COLORS.includes(s.c)?s.c:COLORS[0];
+      o={d:make(n,c),n,c,seen:null}; others.set(p.peer,o); line(n+" joined");
+    }
+    place(o.d,cx(+s.x||50),cy(+s.y||50));
+    if(s.say&&s.say.i!==o.seen){
+      o.seen=s.say.i;
+      const t=String(s.say.t).slice(0,120);
+      bubble(o.d,t); line(t,o.n,o.c);
+    }
+  }
+  for(const [id,o] of others) if(!here.has(id)){o.d.remove();others.delete(id);line(o.n+" left")}
+  count();
+}
+
+COLORS.forEach((c,i)=>{
+  const b=document.createElement("button");
+  b.style.background=c; b.setAttribute("aria-label","Colour "+(i+1)); b.setAttribute("aria-pressed",c===me.c);
+  b.onclick=()=>{me.c=c;for(const x of $("colors").children)x.setAttribute("aria-pressed",x===b)};
+  $("colors").append(b);
+});
+try{$("name").value=localStorage.getItem("name")||""}catch(e){}
+$("join").onclick=join;
+$("name").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)join()};
+$("send").onclick=send;
+msg.onkeydown=e=>{
+  if(e.key==="Escape") msg.blur();
+  if(e.key==="Enter"&&!e.isComposing) msg.value.trim()?send():msg.blur();
+};
+msg.onfocus=()=>keys.clear();
+addEventListener("keydown",e=>{
+  if(!el||e.target.tagName==="INPUT"||e.ctrlKey||e.metaKey) return;
+  const k=e.key.toLowerCase();
+  if(k==="enter"&&e.target===document.body){msg.focus();e.preventDefault()}
+  if(/^(arrow.+|[wasd])$/.test(k)){keys.add(k);e.preventDefault()}
+});
+addEventListener("keyup",e=>keys.delete(e.key.toLowerCase()));
+addEventListener("blur",()=>keys.clear());
+function walk(e){
+  if(!el) return;
+  const r=floor.getBoundingClientRect();
+  target={x:cx((e.clientX-r.left)/r.width*100),y:cy((e.clientY-r.top)/r.height*100)};
+}
+floor.onpointerdown=e=>{if(el){msg.blur();walk(e)}};
+floor.onpointermove=e=>{if(e.buttons)walk(e)};
+
+let last=performance.now();
+requestAnimationFrame(function tick(now){
+  const dt=Math.min(now-last,50)/1000; last=now;
+  if(el){
+    const has=(a,b)=>keys.has(a)||keys.has(b);
+    let dx=has("arrowright","d")-has("arrowleft","a"), dy=has("arrowdown","s")-has("arrowup","w"), step=35*dt;
+    if(dx||dy) target=null;
+    else if(target){dx=target.x-me.x;dy=target.y-me.y;step=Math.min(step,Math.hypot(dx,dy))}
+    const len=Math.hypot(dx,dy);
+    if(len>.01){me.x=cx(me.x+dx/len*step);me.y=cy(me.y+dy/len*step);place(el,me.x,me.y);share()}
+    else target=null;
+  }
+  requestAnimationFrame(tick);
+});
+
+const myId=Math.random().toString(36).slice(2);
+let mine=null;
+room={presence(s){mine=s;return Promise.resolve()}};
+async function poll(){
+  try{
+    const r=await fetch("/sync",{method:"POST",body:JSON.stringify({id:myId,s:mine}),signal:AbortSignal.timeout(8000)});
+    if(!r.ok) throw 0;
+    sync(await r.json());
+  }catch(e){status.textContent="Can't reach the server. Retrying…"}
+  setTimeout(poll,200);
+}
+poll();
+</script>
+</body>
+</html>
