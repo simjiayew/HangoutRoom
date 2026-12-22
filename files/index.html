@@ -24,6 +24,11 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 290px;
 .p i{position:absolute;left:-19px;top:-36px;width:38px;height:36px;border-radius:50% 50% 38% 38%;background:var(--c);border:3px solid #1f2a37}
 .p i::before,.p i::after{content:"";position:absolute;top:9px;left:8px;width:5px;height:8px;border-radius:5px;background:#1f2a37}
 .p i::after{left:19px}
+.p em{display:none;position:absolute;left:0;top:-18px;width:16px;height:16px;border:3px solid #1f2a37;border-radius:50%;background:var(--c);transform-origin:0 50%;pointer-events:none}
+.p.punching em{display:block;animation:punch .3s ease-out}
+.p.hit i{animation:hit .3s ease-out}
+@keyframes punch{0%,100%{transform:rotate(var(--angle)) translateX(10px)}50%{transform:rotate(var(--angle)) translateX(32px)}}
+@keyframes hit{50%{filter:brightness(1.7);transform:scale(.85)}}
 .p b{position:absolute;top:3px;transform:translateX(-50%);white-space:nowrap;font-size:12px;font-weight:800}
 .p span{position:absolute;bottom:44px;transform:translateX(-50%);width:max-content;max-width:180px;padding:5px 10px;border:2px solid #1f2a37;border-radius:14px;background:#fff;color:#1f2a37;overflow-wrap:anywhere}
 .p span:empty{display:none}
@@ -47,7 +52,7 @@ button{font-weight:800;cursor:pointer}
 <body>
 <header><h1>Hangout Room</h1><span id="status">Connecting…</span></header>
 <main>
-  <div id="floor">
+  <div id="floor" tabindex="-1">
     <div id="gate">
       <input id="name" maxlength="16" placeholder="Your name" aria-label="Your name">
       <div id="colors"></div>
@@ -55,7 +60,7 @@ button{font-weight:800;cursor:pointer}
     </div>
   </div>
   <aside>
-    <div id="log" aria-live="polite"><p class="sys">Walk with arrows or WASD, or tap the floor. Press Enter to chat.</p></div>
+    <div id="log" aria-live="polite"><p class="sys">Walk with arrows or WASD, or tap the floor. Press Space to punch nearby blobs and Enter to chat.</p></div>
     <div class="row"><input id="msg" maxlength="120" placeholder="Say something" aria-label="Message" disabled><button id="send" disabled>Send</button></div>
   </aside>
 </main>
@@ -67,11 +72,16 @@ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 const cx=v=>clamp(v,4,96), cy=v=>clamp(v,18,93);
 const me={n:"",c:COLORS[Math.random()*5|0],x:25+Math.random()*50,y:65+Math.random()*25};
 const others=new Map(), keys=new Set();
-let room=null, el=null, target=null, said=null;
+let room=null, el=null, target=null, said=null, punchEvent=null, punchCount=0, lastPunch=-Infinity;
+let facing={x:1,y:0};
 
 function make(name,color){
   const d=document.createElement("div");
-  d.className="p"; d.innerHTML="<span></span><i></i><b></b>";
+  d.className="p"; d.innerHTML="<span></span><i></i><em></em><b></b>";
+  d.addEventListener("animationend",e=>{
+    if(e.animationName==="punch") d.classList.remove("punching");
+    if(e.animationName==="hit") d.classList.remove("hit");
+  });
   d.style.setProperty("--c",color);
   d.lastChild.textContent=name;
   floor.append(d); return d;
@@ -93,7 +103,30 @@ function line(text,name,color){
 }
 function count(){ if(room) status.textContent=(others.size+(el?1:0))+" in the room" }
 function share(){
-  if(room&&el) room.presence({n:me.n,c:me.c,x:+me.x.toFixed(1),y:+me.y.toFixed(1),say:said}).catch(()=>{});
+  if(room&&el) room.presence({n:me.n,c:me.c,x:+me.x.toFixed(1),y:+me.y.toFixed(1),say:said,punch:punchEvent}).catch(()=>{});
+}
+function animate(d,kind){
+  d.classList.remove(kind);
+  void d.offsetWidth;
+  d.classList.add(kind);
+}
+function showPunch(d,x,y){
+  d.style.setProperty("--angle",Math.atan2(y,x)+"rad");
+  animate(d,"punching");
+}
+function punch(){
+  const now=performance.now();
+  if(now-lastPunch<600) return;
+  lastPunch=now;
+  const r=floor.getBoundingClientRect();
+  let closest=null, distance=65, direction=facing;
+  for(const [id,o] of others){
+    const dx=(o.x-me.x)*r.width/100, dy=(o.y-me.y)*r.height/100, d=Math.hypot(dx,dy);
+    if(d<distance){closest=id;distance=d;direction=d?{x:dx/d,y:dy/d}:facing}
+  }
+  punchEvent={i:++punchCount,target:closest,x:direction.x,y:direction.y};
+  showPunch(el,direction.x,direction.y);
+  share();
 }
 function send(){
   const t=msg.value.trim();
@@ -109,6 +142,7 @@ function join(){
   el=make(n+" (you)",me.c); el.style.transition="none"; place(el,me.x,me.y);
   $("gate").remove();
   msg.disabled=$("send").disabled=false;
+  floor.focus();
   share(); count();
 }
 function sync(peers){
@@ -120,9 +154,22 @@ function sync(peers){
     let o=others.get(p.peer);
     if(!o){
       const n=String(s.n).slice(0,16), c=COLORS.includes(s.c)?s.c:COLORS[0];
-      o={d:make(n,c),n,c,seen:null}; others.set(p.peer,o); line(n+" joined");
+      o={d:make(n,c),n,c,seen:null,seenPunch:null}; others.set(p.peer,o); line(n+" joined");
     }
-    place(o.d,cx(+s.x||50),cy(+s.y||50));
+    o.x=cx(+s.x||50); o.y=cy(+s.y||50);
+    place(o.d,o.x,o.y);
+    const hit=s.punch;
+    if(hit&&Number.isSafeInteger(hit.i)&&hit.i>o.seenPunch&&
+       Number.isFinite(hit.x)&&Number.isFinite(hit.y)&&Math.hypot(hit.x,hit.y)>.99&&Math.hypot(hit.x,hit.y)<1.01){
+      o.seenPunch=hit.i;
+      showPunch(o.d,hit.x,hit.y);
+      if(el&&hit.target===myId){
+        const r=floor.getBoundingClientRect();
+        me.x=cx(me.x+hit.x*45/r.width*100);
+        me.y=cy(me.y+hit.y*45/r.height*100);
+        target=null; place(el,me.x,me.y); animate(el,"hit"); share();
+      }
+    }
     if(s.say&&s.say.i!==o.seen){
       o.seen=s.say.i;
       const t=String(s.say.t).slice(0,120);
@@ -151,7 +198,8 @@ msg.onfocus=()=>keys.clear();
 addEventListener("keydown",e=>{
   if(!el||e.target.tagName==="INPUT"||e.ctrlKey||e.metaKey) return;
   const k=e.key.toLowerCase();
-  if(k==="enter"&&e.target===document.body){msg.focus();e.preventDefault()}
+  if(k==="enter"&&(e.target===document.body||e.target===floor)){msg.focus();e.preventDefault()}
+  if(k===" "&&(e.target===document.body||e.target===floor)){if(!e.repeat)punch();e.preventDefault()}
   if(/^(arrow.+|[wasd])$/.test(k)){keys.add(k);e.preventDefault()}
 });
 addEventListener("keyup",e=>keys.delete(e.key.toLowerCase()));
@@ -161,7 +209,7 @@ function walk(e){
   const r=floor.getBoundingClientRect();
   target={x:cx((e.clientX-r.left)/r.width*100),y:cy((e.clientY-r.top)/r.height*100)};
 }
-floor.onpointerdown=e=>{if(el){msg.blur();walk(e)}};
+floor.onpointerdown=e=>{if(el){msg.blur();floor.focus();walk(e)}};
 floor.onpointermove=e=>{if(e.buttons)walk(e)};
 
 let last=performance.now();
@@ -173,7 +221,11 @@ requestAnimationFrame(function tick(now){
     if(dx||dy) target=null;
     else if(target){dx=target.x-me.x;dy=target.y-me.y;step=Math.min(step,Math.hypot(dx,dy))}
     const len=Math.hypot(dx,dy);
-    if(len>.01){me.x=cx(me.x+dx/len*step);me.y=cy(me.y+dy/len*step);place(el,me.x,me.y);share()}
+    if(len>.01){
+      const r=floor.getBoundingClientRect(), screenLen=Math.hypot(dx*r.width,dy*r.height);
+      facing={x:dx*r.width/screenLen,y:dy*r.height/screenLen};
+      me.x=cx(me.x+dx/len*step);me.y=cy(me.y+dy/len*step);place(el,me.x,me.y);share();
+    }
     else target=null;
   }
   requestAnimationFrame(tick);
